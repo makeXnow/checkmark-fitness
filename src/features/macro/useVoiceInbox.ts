@@ -67,9 +67,9 @@ export function useVoiceInbox(date: string, onVersion?: (version: number, date: 
     return () => { active = false; clearTimeout(timer); window.removeEventListener('online', sync); document.removeEventListener('visibilitychange', sync) }
   }, [date, profile, onVersion])
 
-  const enqueue = useCallback(async (profile: string, date: string, id: string, audio: Blob) => {
-    await set(voiceUploadKey(profile, id), { id, date, audio, recordedAt: Date.now(), attempts: 0, retryAt: 0 } satisfies Upload, voiceUploadStore())
-    setUploads(prev => [...prev, { id, timestamp:Date.now(), phase: 'uploading' }])
+  const enqueue = useCallback(async (profile: string, date: string, id: string, audio: Blob, recordedAt: number) => {
+    await set(voiceUploadKey(profile, id), { id, date, audio, recordedAt, attempts: 0, retryAt: 0 } satisfies Upload, voiceUploadStore())
+    setUploads(prev => [...prev, { id, timestamp: recordedAt, phase: 'uploading' }])
     wake.current()
   }, [])
   const act = async (job: VoiceJob, action: 'retry' | 'cancel') => {

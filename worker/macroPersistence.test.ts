@@ -141,4 +141,29 @@ describe('food diary persistence', () => {
     const backup = await db.prepare("SELECT '[' || payload_json || ']' AS logs_json FROM macro_entry_history WHERE device_id = ?").bind('deleted-profile').first<{ logs_json: string }>()
     expect(JSON.parse(backup!.logs_json)).toEqual([food])
   })
+  it('recovers the original scan time, keeps its prior revision, and reads by time after later edits', async () => {
+    const profile = 'scan-chronology', date = '2026-10-16'
+    await seed(profile)
+    const scan = { id: 'scan', name: 'Scanned food', barcodeValue: '123', timestamp: 200 }
+    await db.prepare('INSERT INTO macro_entries(device_id,date_key,entry_id,ordinal,payload_json,revision,updated_at) VALUES(?,?,?,?,?,1,?)')
+      .bind(profile, date, scan.id, 10, JSON.stringify(scan), 100).run()
+    await db.prepare('UPDATE macro_entries SET payload_json=?,revision=2 WHERE device_id=? AND entry_id=?')
+      .bind(JSON.stringify({ ...scan, fromBarcode: true, timestamp: 400 }), profile, scan.id).run()
+    await db.prepare('UPDATE macro_entries SET payload_json=? WHERE device_id=? AND entry_id=?')
+      .bind(JSON.stringify({ ...food, timestamp: 300 }), profile, food.id).run()
+    const migration = readFileSync('migrations/0012_restore_scan_timestamps.sql', 'utf8')
+    await db.batch(migration.split(';').filter(statement => statement.trim()).map(statement => db.prepare(statement)))
+    const edit = await mf.dispatchFetch(`https://example.test/api/u/${profile}/macro/entries/${date}/scan`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date, id: scan.id, baseRevision: 3, ordinal: 999, mutationId: 'later-edit', supersedes: [],
+        item: { ...scan, fromBarcode: true, timestamp: 500, calories: 50 } }),
+    })
+    expect(edit.status).toBe(200)
+    const items = (await readMacroLogs(db, profile))[date]
+    expect(items.map(item => [item.id, item.timestamp])).toEqual([['scan', 200], ['dinner', 300]])
+    expect(items[0].calories).toBe(50)
+    const priorTime = await db.prepare("SELECT json_extract(payload_json, '$.timestamp') AS logged_at FROM macro_entry_history WHERE device_id=? AND entry_id=? AND revision=2")
+      .bind(profile, scan.id).first('logged_at')
+    expect(priorTime).toBe(400)
+  })
 })

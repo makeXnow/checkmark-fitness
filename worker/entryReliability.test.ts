@@ -206,4 +206,21 @@ describe('individual entry reliability',()=>{
    expect(await db.prepare('SELECT phase FROM voice_jobs WHERE id=?').bind(rawId).first('phase')).toBe('cancelled')
  })
 
+ it('finishes a silent voice job without transcription, splitting, or diary entries',async()=>{
+   const profile='silent-upload',date='2026-11-11',id=crypto.randomUUID()
+   await seed(profile)
+   const audio=readFileSync(process.env.SILENCE_TEST_CLIP || 'worker/fixtures/silent-opus.webm')
+   const before=parserCalls
+   const response=await mf.dispatchFetch(`https://example.test/api/u/${profile}/macro/voice/${date}/${id}`,
+     {method:'PUT',headers:{'content-type':'audio/webm'},body:audio})
+   expect(response.status).toBe(202)
+   await vi.waitFor(async()=>{
+     expect(await db.prepare('SELECT phase,error,transcript,foods FROM voice_jobs WHERE id=?').bind(id).first())
+       .toEqual({phase:'failed',error:'The microphone captured silence. Record again.',transcript:null,foods:null})
+   },{timeout:15000})
+   expect(parserCalls).toBe(before)
+   expect(await db.prepare('SELECT count(*) AS n FROM ai_request_usage WHERE profile_id=?').bind(profile).first('n')).toBe(0)
+   expect((await readMacroLogs(db,profile))[date] ?? []).toEqual([])
+ },20000)
+
 })

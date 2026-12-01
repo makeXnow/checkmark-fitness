@@ -18,6 +18,7 @@ export type PersonalMemoryEntry = {
 }
 
 type StoredItem = {
+  timestamp?: number
   name?: string
   amount?: string
   calories?: number

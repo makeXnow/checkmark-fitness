@@ -24,3 +24,28 @@ it('renders each server split with the existing editable pending food row',()=>{
   const diary=(markup:string)=>markup.match(/<section class="space-y-3">[\s\S]*?<\/section>/)?.[0]
   expect(diary(html)).toBe(diary(ordinary))
 })
+
+it('interleaves saved foods and voice progress by logged time even when storage order differs', () => {
+  const dateKey = '2026-11-20'
+  const foods = [
+    { id: 'manual', name: 'Manual food', amount: '1 serving', timestamp: 500 },
+    { id: 'barcode', name: 'Barcode food', amount: '1 serving', timestamp: 200, fromBarcode: true },
+    { id: 'packaging', name: 'Package photo food', amount: '1 serving', timestamp: 400, fromPackagingScan: true },
+    { id: 'text', name: 'Typed food', amount: '1 serving', timestamp: 100 },
+    { id: 'library', name: 'Library food', amount: '1 serving', timestamp: 600, libraryFoodId: 'saved' },
+  ]
+  jobs.push({
+    id: 'voice', phase: 'estimating', timestamp: 300,
+    foods: [{ id: 'voice-0', name: 'Voice food', amount: '1 serving' }],
+  })
+  const render = (items: typeof foods) => renderToStaticMarkup(<MacroVoiceTracker dateKey={dateKey}
+    goals={{ calorieGoal: 2000, proteinPctGoal: 30 }} logs={{ [dateKey]: items }}
+    customFoods={[]} onSaveLogs={() => {}} onSaveFoods={() => {}} />)
+  const pending = render(foods)
+  jobs.pop()
+  const published = render([{ id: 'voice-0', name: 'Voice food', amount: '1 serving', timestamp: 300 }, ...foods])
+  for (const html of [pending, published]) {
+    const names = html.match(/(?:Library|Manual|Package photo|Voice|Barcode|Typed) food/g)
+    expect(names).toEqual(['Library food', 'Manual food', 'Package photo food', 'Voice food', 'Barcode food', 'Typed food'])
+  }
+})

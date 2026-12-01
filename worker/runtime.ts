@@ -1,3 +1,4 @@
+import { SILENT_RECORDING } from '../src/features/macro/recordingSignal'
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import worker, { parseFoodDescription, transcribeStoredVoice, type Env } from './index'
 import { dispatch, voiceKey, type VoiceRequest } from './voiceJobs'
@@ -27,15 +28,22 @@ export class VoiceDiaryWorkflow extends WorkflowEntrypoint<Env, VoiceRequest> {
       'https://worker.internal/voice/' + stage, { headers: { 'x-checkmark-profile': profile, 'x-checkmark-source': 'app' } }
     ), db, action)
     try {
-      await step.do('Transcribe recording', async () => {
+      const audible = await step.do('Transcribe recording', async () => {
         const job = await read()
-        if (!job || job.transcript) return
+        if (!job || job.transcript) return true
         await db.prepare("UPDATE voice_jobs SET phase='transcribing' WHERE profile=? AND id=? AND attempt=?").bind(...key).run()
         const audio = await this.env.SCAN_IMAGES!.get(voiceKey(profile, id))
         if (!audio) throw new Error('The saved recording could not be read.')
         const transcript = await usage('transcribe', () => transcribeStoredVoice(this.env, profile, audio))
+        if (transcript===null) {
+          await db.prepare("UPDATE voice_jobs SET phase='failed',error=? WHERE profile=? AND id=? AND attempt=?")
+            .bind(SILENT_RECORDING,...key).run()
+          return false
+        }
         await db.prepare('UPDATE voice_jobs SET transcript=? WHERE profile=? AND id=? AND attempt=?').bind(transcript, ...key).run()
+        return true
       })
+      if (audible === false) return
       const count = await step.do('Split foods', async () => {
         const job = await read()
         if (!job) return 0

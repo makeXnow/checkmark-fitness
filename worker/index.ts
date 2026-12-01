@@ -1,9 +1,12 @@
+import { containsOnlyOpusSilence } from './opusSilence'
+import { SILENT_RECORDING } from '../src/features/macro/recordingSignal'
 import { registerVoiceRoutes, type VoiceRequest } from './voiceJobs'
 import { applyEstimateResult } from '../src/features/macro/applyEstimateResult'
 import { parsedItemsToDayItems, type ParsedFoodItem } from '../src/features/macro/macroLib'
 import { ensureInputEntry, entryVersions, mutateEntry, readEntry } from './macroEntries'
 import { entryChanges, type EntryMutation } from '../src/lib/macroEntryChanges'
 import { readMacroLogs } from './macroLogs'
+import { diaryEntryTime } from '../src/lib/macroEntryTime'
 import { macroLogPatch } from '../src/lib/macroLogPatch'
 import { trackedOpenAiFetch, withAiUsage } from './aiUsage'
 import { normalizeFoodLibrary } from '../src/features/macro/foodLibrary'
@@ -483,7 +486,8 @@ profileApi.post('/macro/parse', async (c) => {
   ])
   try {
     if(!c.env.OPENAI_API_KEY) throw new Error('Food processing is temporarily unavailable. Your description has been saved.')
-    const items=await parseFoodDescription(c.env,profile,body.item.id,body.rawText,body.item.timestamp ?? now,body.userEditedText)
+    const loggedAt = diaryEntryTime(JSON.parse(input.payload_json)) || diaryEntryTime(body.item) || now
+    const items=await parseFoodDescription(c.env,profile,body.item.id,body.rawText,loggedAt,body.userEditedText)
     const guard='EXISTS(SELECT 1 FROM macro_entries WHERE device_id=? AND date_key=? AND entry_id=? AND revision=? AND processing_token=? AND deleted_at IS NULL)'
     const guardArgs=[profile,body.date,body.item.id,input.revision,token]
     const writes=items.map((item,i)=>db.prepare(`INSERT OR IGNORE INTO macro_entries(device_id,date_key,entry_id,ordinal,payload_json,revision,updated_at)
@@ -985,6 +989,7 @@ api.post('/api/ai/transcribe', async (c) => {
   if (!upload) return c.json({ error: 'Expected file field' }, 400)
   if (upload.blob.size === 0) return c.json({ error: 'Empty audio file' }, 400)
 
+  if (await containsOnlyOpusSilence(upload.blob)) return c.json({error:SILENT_RECORDING},422)
   const upstream = new FormData()
   upstream.append('file', upload.blob, upload.filename)
   const model =
@@ -1038,6 +1043,7 @@ export async function transcribeStoredVoice(env: Env, profile: string, recording
   form.set('file', new Blob([await recording.arrayBuffer()], {type: mime}),
     mime.includes('mp4') || mime.includes('aac') ? 'recording.m4a' : 'recording.webm')
   const response = await api.request('/api/ai/transcribe?profile=' + encodeURIComponent(profile), {method:'POST', body:form}, env)
+  if (response.status === 422) return null
   if (!response.ok) throw new Error('Transcription failed.')
   const {text} = await response.json() as {text:string}
   if (!text?.trim()) throw new Error('No speech was detected.')
@@ -1218,6 +1224,8 @@ api.post('/api/macro/estimate', async (c) => {
       const result = await runMacroEstimate(c.env, body, { profileId: profile })
       if(context && profile && row) {
         const savedEntry=applyEstimateResult(context.item,result,(body.customFoods ?? []) as MacroCustomFood[],Boolean(body.userDatabasePick),Boolean(body.skipFatSecretForAi))
+        const loggedAt = diaryEntryTime(JSON.parse(row.payload_json))
+        if (loggedAt) savedEntry.timestamp = loggedAt
         const writes=await c.env.DB.batch([
           c.env.DB.prepare(`UPDATE macro_entries SET payload_json=?,revision=revision+1,processing_token=NULL,updated_at=?
             WHERE device_id=? AND date_key=? AND entry_id=? AND revision=? AND processing_token=? AND deleted_at IS NULL RETURNING revision`)

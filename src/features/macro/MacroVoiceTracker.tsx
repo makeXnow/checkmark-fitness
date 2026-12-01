@@ -1,3 +1,4 @@
+import { checkRecording, SILENT_RECORDING } from './recordingSignal'
 import { useVoiceInbox, type VoiceJob } from './useVoiceInbox'
 import { readDurableAudio, saveDurableAudio, readDurableScan, saveScanDraft, removeMediaDraft } from '../../lib/durableMacroStore'
 import { getApiProfile } from '../../core/apiProfile'
@@ -30,6 +31,7 @@ import {
 } from '../../lib/scrollIntoViewWithin'
 import { proteinGramsFromPct } from './macroCalculator'
 import type { MacroCustomFood, MacroDayItem, MacroGoals, ProteinTrackMode } from '../../types/domain'
+import { compareDiaryEntryTime } from '../../lib/macroEntryTime'
 import {
   buildDayItemServingFields,
   formatServingDisplay,
@@ -268,7 +270,7 @@ const MAX_AUTO_ESTIMATE_ATTEMPTS = 2
 // These are display rows. Server progress must never enter the local diary save queue.
 export function voiceJobCards(job:VoiceJob):MacroDayItem[] {
   const base={id:job.id,name:'',amount:'',timestamp:job.timestamp}
-  if(job.phase==='estimating') return (job.foods ?? []).map(food=>({...food,status:'pending'}))
+  if(job.phase==='estimating') return (job.foods ?? []).map(food=>({...food,timestamp:food.timestamp ?? job.timestamp,status:'pending'}))
   if(job.phase==='splitting') return [{...base,status:'processing_cancellable',rawText:job.transcript}]
   if(job.phase==='failed' || job.phase==='uploadFailed'){
     return [{...base,name:'Voice recording',status:'error',estimateError:job.phase==='uploadFailed'
@@ -302,7 +304,7 @@ export function MacroVoiceTracker({
     for(const card of cards) voiceByCard.set(card.id,job)
     return cards
   })
-  const diaryCards = [...items,...pendingCards].reverse()
+  const diaryCards = [...items, ...pendingCards].reverse().sort((a, b) => compareDiaryEntryTime(b, a))
   const sortedCustomFoods = useMemo(
     () => sortCustomFoodsByUsage(customFoods, logs),
     [customFoods, logs],
@@ -341,7 +343,6 @@ export function MacroVoiceTracker({
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const micStreamRef = useRef<MediaStream | null>(null)
-  const audioChunksRef = useRef<Blob[]>([])
   const audioCtxRef = useRef<AudioContext | null>(null)
   const rafRef = useRef<number>(0)
   const micWaveMeterRef = useRef<MicWaveMeter>(createMicWaveMeter())
@@ -903,6 +904,7 @@ export function MacroVoiceTracker({
             nutrition: nutritionParsed,
             addToDatabase,
             imageKeys,
+            timestamp: original?.timestamp,
           })
           if (libraryFood) {
             const existing = findMatchingLibraryFood(customFoodsRef.current, libraryFood)
@@ -920,7 +922,7 @@ export function MacroVoiceTracker({
           if (e instanceof PackagingResolveError) {
             if (controller.signal.aborted) return
             replaceDay((prev) =>
-              prev.map((i) => (i.id === id ? buildPackagingAskItem({ id, error: e, imageKeys }) : i)),
+              prev.map((i) => (i.id === id ? buildPackagingAskItem({ id, error: e, imageKeys, timestamp: i.timestamp }) : i)),
             )
             return
           }
@@ -968,6 +970,7 @@ export function MacroVoiceTracker({
           front: frontFromPackagingSnapshot(snap),
           nutrition: nutritionFromPackagingSnapshot(snap),
           addToDatabase,
+          timestamp: existing?.timestamp,
           imageKeys: {
             frontKey: snap.frontImageKey,
             nutritionKey: snap.nutritionImageKey,
@@ -989,6 +992,7 @@ export function MacroVoiceTracker({
                 ? buildPackagingAskItem({
                     id,
                     error: e,
+                    timestamp: i.timestamp,
                     imageKeys: {
                       frontKey: snap.frontImageKey,
                       nutritionKey: snap.nutritionImageKey,
@@ -1161,6 +1165,7 @@ export function MacroVoiceTracker({
       return
     }
     try {
+      setCaptureError(null)
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       micStreamRef.current = stream
       const audioCtx = new AudioContext()
@@ -1199,19 +1204,20 @@ export function MacroVoiceTracker({
       const recorderMime = preferredRecorderMimeType()
       const rec = recorderMime ? new MediaRecorder(stream, { mimeType: recorderMime }) : new MediaRecorder(stream)
       mediaRecorderRef.current = rec
-      audioChunksRef.current = []
-      rec.ondataavailable = (e) => audioChunksRef.current.push(e.data)
+      const chunks: Blob[] = []
+      rec.ondataavailable = (e) => chunks.push(e.data)
       rec.onstop = async () => {
+        const recordedAt = Date.now()
         releaseMicHardware()
         setWaveHistory(createMicWaveHistory())
-        if (audioChunksRef.current.length === 0) return
         const tempId = crypto.randomUUID()
         const mime = rec.mimeType || recorderMime || 'audio/webm'
-        const blob = new Blob(audioChunksRef.current, { type: mime })
+        const blob = new Blob(chunks, { type: mime })
         try{
           const profile=getApiProfile()
           if(!profile)throw new Error('Select a profile before recording.')
-          await enqueueVoice(profile,dateKey,tempId,blob)
+          await checkRecording(blob)
+          await enqueueVoice(profile,dateKey,tempId,blob,recordedAt)
           scrollDietListToTop()
         }catch(error){setCaptureError(error instanceof Error?error.message:'Recording could not be saved. Keep the app open.') }
       }
@@ -1221,6 +1227,7 @@ export function MacroVoiceTracker({
       recordingLimitTimerRef.current = setTimeout(() => stopRecording(), MAX_RECORDING_MS)
     } catch {
       releaseMicHardware()
+      setCaptureError('Could not start the microphone. Check microphone access and try again.')
     }
   }, [
     dateKey,
@@ -1400,6 +1407,7 @@ export function MacroVoiceTracker({
       nutritionPromiseRef.current = null
 
       const tempId = existingId ?? crypto.randomUUID()
+      const timestamp = existingItem?.timestamp ?? Date.now()
       const controller = new AbortController()
       processingRefs.current[tempId] = controller
 
@@ -1413,7 +1421,7 @@ export function MacroVoiceTracker({
           name: '',
           amount,
           rawText: '',
-          timestamp: Date.now(),
+          timestamp,
         },
       ])
       scrollDietListToTop()
@@ -1485,7 +1493,7 @@ export function MacroVoiceTracker({
                       multiplier: mult,
                     },
                     libraryFoodId,
-                    timestamp: Date.now(),
+                    timestamp,
                   }
           await persistDiaryEntry(dateKey,completed)
           if(controller.signal.aborted)return
@@ -1710,6 +1718,10 @@ export function MacroVoiceTracker({
                 }}
                 onUpdate={(fields) => updateItem(item.id, fields)}
                 onReestimate={() => {
+                  if(job?.error===SILENT_RECORDING){
+                    if(!recording)void handleMicToggle()
+                    return
+                  }
                   if(job){void voiceAction(job,'retry');return}
                   if(item.audioPending) void resumeVoiceEntry(item.id)
                   else if(item.barcodeValue && !item.name?.trim()) handleBarcodeDetected(item.barcodeValue,item.id)
