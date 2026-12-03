@@ -18,7 +18,10 @@ export function queueMacroSave<T extends { updatedAt: number }>(
   deps.pending(snapshot)
   deps.stage?.(snapshot)
   const durable = deps.durable ? deps.durable(snapshot).then(() => {
-    if (deps.isCurrent() && deps.isLatest()) deps.publish(snapshot)
+    if (deps.isCurrent() && deps.isLatest()) {
+      // The diary may have gained server-published voice entries while committing locally.
+      deps.publish((deps.stage && deps.read()) || snapshot)
+    }
   }) : Promise.resolve(deps.publish(snapshot))
   // Attach a rejection handler immediately even while a previous request is running.
   const ready = deps.durable ? durable.then(() => ({ ok: true as const }), error => ({ ok: false as const, error })) : null

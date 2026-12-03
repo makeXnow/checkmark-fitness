@@ -91,6 +91,35 @@ it('does not display an accepted edit or send it until the phone transaction com
   disk.resolve();await saved
   expect(displayed).toBe('new');expect(writes).toBe(1)
 })
+
+it('keeps voice entries that arrive while a local food edit is committing', async () => {
+  const disk = deferred<void>()
+  let staged: Diary = { updatedAt: 10, cards: [] }
+  const visible: string[][] = []
+  const save = queueMacroSave(Promise.resolve(), { updatedAt: 10, cards: ['Noodles'] }, {
+    stage: value => { staged = value },
+    durable: () => disk.promise,
+    read: () => staged,
+    publish: value => { staged = value; visible.push(value.cards) },
+    pending: () => {},
+    persist: async snapshot => {
+      expect(snapshot.cards).toEqual(['Noodles'])
+      return { updatedAt: 11 }
+    },
+    isCurrent: () => true,
+    isLatest: () => true,
+    saved: () => {},
+  })
+
+  staged = { ...staged, cards: ['Noodles', 'Chicken Breast', 'Broccoli'] }
+  disk.resolve()
+  await save
+
+  expect(visible).toEqual([
+    ['Noodles', 'Chicken Breast', 'Broccoli'],
+    ['Noodles', 'Chicken Breast', 'Broccoli'],
+  ])
+})
 it('does not claim an entry is saved when the phone transaction fails',async()=>{
   let displayed=false,writes=0
   await expect(queueMacroSave(Promise.resolve(),{updatedAt:1},{durable:async()=>{throw new Error('storage full')},publish:()=>{displayed=true},pending:()=>{},read:()=>({updatedAt:1}),persist:async()=>{writes++;return{updatedAt:2}},isCurrent:()=>true,isLatest:()=>true,saved:()=>{}})).rejects.toThrow('storage full')

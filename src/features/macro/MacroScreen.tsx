@@ -5,6 +5,7 @@ import { MacroPromptSettings } from './MacroPromptSettings'
 import { MACRO_PROMPTS_OWNER } from './prompts'
 import { MacroSettings } from './MacroSettings'
 import { MacroVoiceTracker } from './MacroVoiceTracker'
+import type { RefreshVoiceDiary } from './useVoiceInbox'
 
 export function MacroScreen({
   currentDate,
@@ -17,7 +18,7 @@ export function MacroScreen({
   onSaveFoods,
   view,
 }: {
-  onVoiceVersion?: (version:number,date:string)=>Promise<void>
+  onVoiceVersion?: RefreshVoiceDiary
   currentDate: Date
   goals: MacroGoals
   logs: Record<string, MacroDayItem[]>

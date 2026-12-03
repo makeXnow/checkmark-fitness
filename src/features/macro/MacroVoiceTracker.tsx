@@ -1,5 +1,5 @@
 import { checkRecording, SILENT_RECORDING } from './recordingSignal'
-import { useVoiceInbox, type VoiceJob } from './useVoiceInbox'
+import { useVoiceInbox, type RefreshVoiceDiary, type VoiceJob } from './useVoiceInbox'
 import { readDurableAudio, saveDurableAudio, readDurableScan, saveScanDraft, removeMediaDraft } from '../../lib/durableMacroStore'
 import { getApiProfile } from '../../core/apiProfile'
 import { findMatchingLibraryFood, indexFoodLibrary, searchFoodLibrary } from './foodLibrary'
@@ -288,7 +288,7 @@ export function MacroVoiceTracker({
   onSaveLogs,
   onSaveFoods,
 }: {
-  onVoiceVersion?: (version:number,date:string)=>Promise<void>
+  onVoiceVersion?: RefreshVoiceDiary
   dateKey: string
   goals: MacroGoals
   logs: Record<string, MacroDayItem[]>

@@ -7,7 +7,9 @@ import { getApiProfile } from '../../core/apiProfile'
 
 export type VoiceJob = { timestamp?:number; foods?:MacroDayItem[]; id: string; phase: string; transcript?: string; names?: string; error?: string }
 
-export function useVoiceInbox(date: string, onVersion?: (version: number, date: string) => Promise<void>) {
+export type RefreshVoiceDiary = (version: number, date: string) => Promise<boolean>
+
+export function useVoiceInbox(date: string, onVersion?: RefreshVoiceDiary) {
   const profile = getApiProfile()
   const [jobs, setJobs] = useState<VoiceJob[]>([])
   const [uploads, setUploads] = useState<VoiceJob[]>([])
@@ -49,9 +51,17 @@ export function useVoiceInbox(date: string, onVersion?: (version: number, date: 
         if (!response.ok) throw new Error('Could not refresh voice entries.')
         const state = await response.json() as { jobs: VoiceJob[]; version: number }
         if (active) {
-          if (state.jobs.some(j => j.phase !== 'failed')) delay = Math.min(delay, 2000)
-          if (state.version) await onVersion?.(state.version, date)
-          if(active)setJobs(state.jobs)
+          const refreshed = !state.version || !onVersion || await onVersion(state.version, date).catch(() => false)
+          if (!refreshed || state.jobs.some(j => j.phase !== 'failed')) {
+            delay = Math.min(delay, 2000)
+          }
+          if (active) {
+            // Keep a completed job's visible cards until the diary can show its saved entries.
+            setJobs(previous => refreshed ? state.jobs : [
+              ...state.jobs,
+              ...previous.filter(job => !state.jobs.some(current => current.id === job.id)),
+            ])
+          }
         }
       } catch { /* Retain the last view and retry after reconnecting. */ }
       finally {

@@ -320,11 +320,12 @@ export default function App() {
     const profile=getApiProfile()
     const current=bootRef.current
     const key=profile+'/'+date
-    if (!profile || !current || (voiceVersions.current.get(key) ?? 0)>=version) return
+    if (!profile || !current) return false
+    if ((voiceVersions.current.get(key) ?? 0)>=version) return true
     const fresh=await fetchBootstrap(false)
     const latest=bootRef.current
     if (!latest || getApiProfile()!==profile || latest.macro!==current.macro ||
-      Number(fresh.macro.updatedAt)<Number(latest.macro.updatedAt) || Number(fresh.macro.updatedAt)<version) return
+      Number(fresh.macro.updatedAt)<Number(latest.macro.updatedAt) || Number(fresh.macro.updatedAt)<version) return false
     const pending=pendingMacroRef.current
     // While a save is waiting, merge newly published cards into the display only.
     // Keep any local edit or deletion of the same food and its original revision.
@@ -337,11 +338,12 @@ export default function App() {
       if(additions.length) {
         const macro={...latest.macro,logs:{...latest.macro.logs,[date]:[...local,...additions]}}
         const next={...latest,macro}
+        pendingMacroRef.current=macro
         bootRef.current=next
         setBoot(next)
       }
-      voiceVersions.current.set(key,version)
-      return
+      // The diary still needs the full server snapshot after the local save.
+      return false
     }
     confirmedMacroLogs.set(profile,{updatedAt:fresh.macro.updatedAt,logs:structuredClone(fresh.macro.logs),
       entryRevisions:fresh.macro.entryRevisions ?? {},metadataRevision:fresh.macro.metadataRevision})
@@ -350,6 +352,7 @@ export default function App() {
     setBoot(next)
     voiceVersions.current.set(key,version)
     writeBootstrapCache(profile,next)
+    return true
   },[])
 
   const load = useCallback(async () => {
