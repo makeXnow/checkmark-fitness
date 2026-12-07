@@ -1,4 +1,4 @@
-import { checkRecording, SILENT_RECORDING } from './recordingSignal'
+import { checkRecording, SILENT_RECORDING, UNCLEAR_RECORDING } from './recordingSignal'
 import { useVoiceInbox, type RefreshVoiceDiary, type VoiceJob } from './useVoiceInbox'
 import { readDurableAudio, saveDurableAudio, readDurableScan, saveScanDraft, removeMediaDraft } from '../../lib/durableMacroStore'
 import { getApiProfile } from '../../core/apiProfile'
@@ -1718,7 +1718,7 @@ export function MacroVoiceTracker({
                 }}
                 onUpdate={(fields) => updateItem(item.id, fields)}
                 onReestimate={() => {
-                  if(job?.error===SILENT_RECORDING){
+                  if(job?.error===SILENT_RECORDING || job?.error===UNCLEAR_RECORDING){
                     if(!recording)void handleMicToggle()
                     return
                   }

@@ -19,6 +19,13 @@ describe('individual entry reliability',()=>{
     if(req.url.includes('/audio/transcriptions')){
       const form=await req.formData()
       const file=form.get('file')
+      if(form.get('prompt')?.toString().includes('Fixture Vocabulary Food')) {
+        throw new Error('Personal food vocabulary reached the transcription provider')
+      }
+      if(file && typeof file!=='string' && file.size===readFileSync('worker/fixtures/quiet-tone.webm').length) {
+        const text='Apples, black beans, pasta, chocolate chip cookies, ice cream, roasted chicken, green beans, tortilla chips, sweet potatoes, strawberry yogurt, tomato soup, toasted bread, peanut butter, grilled salmon, and orange juice.'
+        return new MFResponse(JSON.stringify({text}),{headers:{'content-type':'application/json'}})
+      }
       if(file && typeof file!=='string' && await file.text()==='synthetic voice job') {
         return new MFResponse(JSON.stringify({text:'five ounces of green beans'}),{headers:{'content-type':'application/json'}})
       }
@@ -222,5 +229,23 @@ describe('individual entry reliability',()=>{
    expect(await db.prepare('SELECT count(*) AS n FROM ai_request_usage WHERE profile_id=?').bind(profile).first('n')).toBe(0)
    expect((await readMacroLogs(db,profile))[date] ?? []).toEqual([])
  },20000)
+
+ it('rejects a long transcript from a short recording before creating diary entries',async()=>{
+   const profile='voice-transcript-echo',date='2026-11-11',id=crypto.randomUUID()
+   await seed(profile)
+   await db.prepare('UPDATE macro_bundle SET custom_foods_json=? WHERE device_id=?')
+     .bind(JSON.stringify([{name:'Fixture Vocabulary Food'}]),profile).run()
+   const before=parserCalls
+   const response=await mf.dispatchFetch(`https://example.test/api/u/${profile}/macro/voice/${date}/${id}`,{
+     method:'PUT',headers:{'content-type':'audio/webm'},body:readFileSync('worker/fixtures/quiet-tone.webm'),
+   })
+   expect(response.status).toBe(202)
+   await vi.waitFor(async()=>{
+     expect(await db.prepare('SELECT phase,error,transcript,foods FROM voice_jobs WHERE id=?').bind(id).first())
+       .toEqual({phase:'failed',error:'The recording could not be transcribed reliably. Record again.',transcript:null,foods:null})
+   },{timeout:5000})
+   expect(parserCalls).toBe(before)
+   expect((await readMacroLogs(db,profile))[date] ?? []).toEqual([])
+ })
 
 })

@@ -1,4 +1,5 @@
 export const SILENT_RECORDING = 'The microphone captured silence. Record again.'
+export const UNCLEAR_RECORDING = 'The recording could not be transcribed reliably. Record again.'
 
 /** Look for audio above the digital noise floor, including quiet or brief speech. */
 export function hasRecordedSignal(buffer: AudioBuffer): boolean {

@@ -1,5 +1,6 @@
 import { containsOnlyOpusSilence } from './opusSilence'
-import { SILENT_RECORDING } from '../src/features/macro/recordingSignal'
+import { SILENT_RECORDING, UNCLEAR_RECORDING } from '../src/features/macro/recordingSignal'
+import { transcriptExceedsRecording } from './voiceTranscript'
 import { registerVoiceRoutes, type VoiceRequest } from './voiceJobs'
 import { applyEstimateResult } from '../src/features/macro/applyEstimateResult'
 import { parsedItemsToDayItems, type ParsedFoodItem } from '../src/features/macro/macroLib'
@@ -1002,14 +1003,9 @@ api.post('/api/ai/transcribe', async (c) => {
   try {
     const prompts = await getMacroPrompts(c.env.DB)
     const transcriptionPrompt = resolveMacroPromptSystem(prompts, promptKey, undefined)
-    const vocab = await vocabularyList(c.env.DB, optionalProfileId(c.req.query('profile')), 25)
-    const promptWithVocab = [
-      transcriptionPrompt,
-      vocab.length ? `Foods and brands this person often logs: ${vocab.join(', ')}.` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-    if (promptWithVocab) upstream.append('prompt', promptWithVocab)
+    // ASR can echo prompt vocabulary on sparse audio. Personal food history
+    // belongs in food resolution after transcription.
+    if (transcriptionPrompt) upstream.append('prompt', transcriptionPrompt)
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'Invalid prompt key'
     return c.json({ error: msg }, 400)
@@ -1027,14 +1023,18 @@ api.post('/api/ai/transcribe', async (c) => {
   }
 
   const data = (await res.json()) as { text?: string }
+  const text = data.text?.trim() ?? ''
+  if (!text || await transcriptExceedsRecording(text, upload.blob)) {
+    return c.json({ error: UNCLEAR_RECORDING }, 422)
+  }
   if(context && profile && input) {
-    const item={...JSON.parse(input.payload_json),name:'',audioKey,audioPending:false,status:'editing_raw',rawText:data.text || ''}
+    const item={...JSON.parse(input.payload_json),name:'',audioKey,audioPending:false,status:'editing_raw',rawText:text}
     const ack=await mutateEntry(c.env.DB,profile,{date:context.date,id:context.item.id,item,baseRevision:input.revision,ordinal:input.ordinal,mutationId:crypto.randomUUID(),supersedes:[]})
     if(ack.status!==200) return c.json(ack,ack.status)
     const meta=await c.env.DB.prepare('SELECT updated_at FROM macro_bundle WHERE device_id=?').bind(profile).first<{updated_at:number}>()
-    return c.json({text:data.text || '',savedEntry:item,entryRevision:ack.revision,updatedAt:meta!.updated_at})
+    return c.json({text,savedEntry:item,entryRevision:ack.revision,updatedAt:meta!.updated_at})
   }
-  return c.json({ text: data.text || '' })
+  return c.json({ text })
 })
 
 export async function transcribeStoredVoice(env: Env, profile: string, recording: R2ObjectBody) {
@@ -1043,11 +1043,9 @@ export async function transcribeStoredVoice(env: Env, profile: string, recording
   form.set('file', new Blob([await recording.arrayBuffer()], {type: mime}),
     mime.includes('mp4') || mime.includes('aac') ? 'recording.m4a' : 'recording.webm')
   const response = await api.request('/api/ai/transcribe?profile=' + encodeURIComponent(profile), {method:'POST', body:form}, env)
-  if (response.status === 422) return null
+  if (response.status === 422) return await response.json() as {error:string}
   if (!response.ok) throw new Error('Transcription failed.')
-  const {text} = await response.json() as {text:string}
-  if (!text?.trim()) throw new Error('No speech was detected.')
-  return text.trim()
+  return await response.json() as {text:string}
 }
 
 /** OpenAI: multimodal JSON extraction (vision + instructions) */
