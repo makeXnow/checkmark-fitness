@@ -11,11 +11,13 @@ export function dietTargetBandPromptMessage(prompt: DietTargetBandPrompt, today 
 export function DietTargetBandModal({
   prompt,
   busy,
+  error,
   onNo,
   onYes,
 }: {
   prompt: DietTargetBandPrompt
   busy?: boolean
+  error?: string | null
   onNo: () => void
   onYes: () => void
 }) {
@@ -30,6 +32,8 @@ export function DietTargetBandModal({
         <h2 id="diet-target-band-title" className="mb-6 text-lg font-black leading-snug text-white">
           {dietTargetBandPromptMessage(prompt)}
         </h2>
+        {busy && <p role="status" className="mb-3 text-sm text-neutral-300">Saving your answer…</p>}
+        {error && <p role="alert" className="mb-3 text-sm text-rose-300">{error}</p>}
         <div className="flex gap-3">
           <button
             type="button"

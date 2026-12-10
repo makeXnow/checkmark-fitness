@@ -445,7 +445,7 @@ profileApi.put('/habits', async (c) => {
     .bind(profileId, JSON.stringify(stored), JSON.stringify(logs), JSON.stringify(appSettings), now)
     .run()
 
-  return c.json({ ok: true })
+  return c.json({ ok: true, updatedAt: now })
 })
 
 export async function parseFoodDescription(env:Env,profile:string,id:string,rawText:string,timestamp:number,userEditedText=false) {

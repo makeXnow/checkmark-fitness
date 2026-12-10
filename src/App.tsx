@@ -154,6 +154,8 @@ export default function App() {
   const [liftAssumptionBusy, setLiftAssumptionBusy] = useState(false)
   const [dietPrompt, setDietPrompt] = useState<DietTargetBandPrompt | null>(null)
   const [dietPromptBusy, setDietPromptBusy] = useState(false)
+  const [dietPromptError, setDietPromptError] = useState<string | null>(null)
+  const [habitsLoaded, setHabitsLoaded] = useState(false)
 
   const habitsSaveSeq = useRef(Promise.resolve())
   const macroSaveSeq = useRef(Promise.resolve())
@@ -246,6 +248,7 @@ export default function App() {
 
       bootRef.current = merged
       setBoot(merged)
+      if (allowPersist) setHabitsLoaded(true)
       setLiftAssumptionPrompt(merged.liftAssumption?.pendingPrompt ?? null)
 
       // Never write hydrate fixes from a stale payload, and never race ahead of user saves.
@@ -730,14 +733,21 @@ export default function App() {
   }, [rawLiftDayIndex, safeLiftDayIndex, setLiftDayIndex, sortedLiftDays.length])
 
   const saveHabitsBundle = useCallback(
-    (next: { goals?: HabitsGoals; logs?: Record<string, DayLog>; appSettings?: { firstDayOfWeek: number } }) => {
-      habitsSaveSeq.current = habitsSaveSeq.current
+    (next: {
+      goals?: HabitsGoals
+      updateLogs?: (logs: Record<string, DayLog>) => Record<string, DayLog>
+      appSettings?: { firstDayOfWeek: number }
+      confirmBeforeApplying?: boolean
+    }) => {
+      const save = habitsSaveSeq.current
         .then(async () => {
           const prev = bootRef.current
-          if (!prev) return
+          if (!prev) return false
 
           const appSettings = next.appSettings ?? prev.habits.appSettings ?? { firstDayOfWeek: 0 }
-          const logs = next.logs ?? prev.habits.logs ?? {}
+          const previousLogs = prev.habits.logs ?? {}
+          const logs = next.updateLogs?.(previousLogs) ?? previousLogs
+          if (next.updateLogs && logs === previousLogs) return true
           let bundle: HabitsGoalsBundleData = {
             current: prev.habits.goals as HabitsGoals,
             snapshotsByWeek: prev.habits.goalsSnapshotsByWeek ?? {},
@@ -763,27 +773,40 @@ export default function App() {
             appSettings,
             updatedAt: Date.now(),
           }
-          const nextBoot = { ...prev, habits }
-          bootRef.current = nextBoot
-          setBoot(nextBoot)
+          if (!next.confirmBeforeApplying) {
+            const nextBoot = { ...prev, habits }
+            bootRef.current = nextBoot
+            setBoot(nextBoot)
+          }
 
-          await putHabits({
+          const saved = await putHabits({
             goals: habits.goals,
             goalsSnapshotsByWeek: habits.goalsSnapshotsByWeek,
             goalsHistory: habits.goalsHistory,
             logs: habits.logs,
             appSettings: habits.appSettings,
           })
+          if (next.confirmBeforeApplying && bootRef.current) {
+            const latest = bootRef.current
+            const nextBoot = { ...latest, habits: { ...habits, updatedAt: saved.updatedAt ?? habits.updatedAt } }
+            bootRef.current = nextBoot
+            setBoot(nextBoot)
+          }
           cacheBootSnapshot()
+          return true
         })
-        .catch(() => resyncFromServer())
-      return habitsSaveSeq.current
+        .catch(async () => {
+          if (!next.confirmBeforeApplying) await resyncFromServer()
+          return false
+        })
+      habitsSaveSeq.current = save.then(() => undefined)
+      return save
     },
     [cacheBootSnapshot, currentDate, resyncFromServer, todayDateStr],
   )
 
   useEffect(() => {
-    if (!boot || liftAssumptionPrompt) {
+    if (!boot || !habitsLoaded || liftAssumptionPrompt) {
       setDietPrompt(null)
       return
     }
@@ -805,6 +828,7 @@ export default function App() {
     setDietPrompt(next)
   }, [
     boot,
+    habitsLoaded,
     habitsGoalsBundle,
     habitsLogs,
     habitsSettings.firstDayOfWeek,
@@ -956,15 +980,10 @@ export default function App() {
 
   const markLiftHabitIfNeeded = useCallback(
     (localDate: string) => {
-      const prev = bootRef.current
-      if (!prev) return
-      const logs = prev.habits.logs ?? {}
-      const dayLog = logs[localDate] ?? {}
-      if (dayLog.lift) return
       void saveHabitsBundle({
-        logs: {
-          ...logs,
-          [localDate]: { ...dayLog, lift: true },
+        updateLogs: (logs) => {
+          const dayLog = logs[localDate] ?? {}
+          return dayLog.lift ? logs : { ...logs, [localDate]: { ...dayLog, lift: true } }
         },
       })
     },
@@ -1013,43 +1032,27 @@ export default function App() {
     }
   }, [handleLiftWorkoutSubmitted, liftAssumptionBusy, liftAssumptionPrompt, saveLiftBundle])
 
-  const dismissDietTargetBandPrompt = useCallback(() => {
+  const answerDietTargetBandPrompt = useCallback(async (countAsDietDay: boolean) => {
     const prompt = dietPrompt
     if (!prompt || dietPromptBusy) return
     setDietPromptBusy(true)
+    setDietPromptError(null)
     try {
-      const prev = bootRef.current
-      if (!prev) return
-      const logs = prev.habits.logs ?? {}
-      const dayLog = logs[prompt.localDate] ?? {}
-      void saveHabitsBundle({
-        logs: {
-          ...logs,
-          [prompt.localDate]: { ...dayLog, dietPromptResolved: true },
+      const saved = await saveHabitsBundle({
+        confirmBeforeApplying: true,
+        updateLogs: (logs) => {
+          const day = logs[prompt.localDate] ?? {}
+          if (day.dietPromptResolved || day.diet) return logs
+          return {
+            ...logs,
+            [prompt.localDate]: countAsDietDay
+              ? { ...day, diet: true, dietPromptResolved: true }
+              : { ...day, dietPromptResolved: true },
+          }
         },
       })
-      setDietPrompt(null)
-    } finally {
-      setDietPromptBusy(false)
-    }
-  }, [dietPrompt, dietPromptBusy, saveHabitsBundle])
-
-  const acceptDietTargetBandPrompt = useCallback(() => {
-    const prompt = dietPrompt
-    if (!prompt || dietPromptBusy) return
-    setDietPromptBusy(true)
-    try {
-      const prev = bootRef.current
-      if (!prev) return
-      const logs = prev.habits.logs ?? {}
-      const dayLog = logs[prompt.localDate] ?? {}
-      void saveHabitsBundle({
-        logs: {
-          ...logs,
-          [prompt.localDate]: { ...dayLog, diet: true, dietPromptResolved: true },
-        },
-      })
-      setDietPrompt(null)
+      if (saved) setDietPrompt(null)
+      else setDietPromptError('Couldn’t save your answer. Please try again.')
     } finally {
       setDietPromptBusy(false)
     }
@@ -1293,7 +1296,7 @@ export default function App() {
                   appSettings={habitsSettings}
                   view="settings"
                   onSaveGoals={(g) => void saveHabitsBundle({ goals: g })}
-                  onSaveLogs={(l) => void saveHabitsBundle({ logs: l })}
+                  onSaveLogs={(updateLogs) => void saveHabitsBundle({ updateLogs })}
                   onSaveAppSettings={(s) => void saveHabitsBundle({ appSettings: s })}
                 />
               ),
@@ -1334,7 +1337,7 @@ export default function App() {
                   appSettings={habitsSettings}
                   view="tracker"
                   onSaveGoals={(g) => void saveHabitsBundle({ goals: g })}
-                  onSaveLogs={(l) => void saveHabitsBundle({ logs: l })}
+                  onSaveLogs={(updateLogs) => void saveHabitsBundle({ updateLogs })}
                   onSaveAppSettings={(s) => void saveHabitsBundle({ appSettings: s })}
                 />
               ),
@@ -1513,8 +1516,9 @@ export default function App() {
           <DietTargetBandModal
             prompt={dietPrompt}
             busy={dietPromptBusy}
-            onNo={dismissDietTargetBandPrompt}
-            onYes={acceptDietTargetBandPrompt}
+            error={dietPromptError}
+            onNo={() => void answerDietTargetBandPrompt(false)}
+            onYes={() => void answerDietTargetBandPrompt(true)}
           />
         </Suspense>
       ) : null}

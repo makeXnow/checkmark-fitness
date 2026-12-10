@@ -137,13 +137,18 @@ export async function putHabits(data: {
   goalsHistory?: unknown
   logs: unknown
   appSettings: unknown
-}): Promise<void> {
-  const res = await apiFetch('/api/habits', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await res.text())
+}): Promise<{ ok: true; updatedAt?: number }> {
+  return withRequestTimeout(async (signal) => {
+    const res = await apiFetch('/api/habits', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal,
+    })
+    const saved = await parseJson<{ ok: boolean; updatedAt?: number }>(res)
+    if (saved.ok !== true) throw new Error('The server did not confirm the habit save.')
+    return { ok: true, updatedAt: saved.updatedAt }
+  }, 15_000, 'Saving habits timed out.')
 }
 
 export async function putMacro(data: {

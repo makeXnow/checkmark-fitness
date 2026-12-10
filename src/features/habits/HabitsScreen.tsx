@@ -37,7 +37,7 @@ export function HabitsScreen({
   logs: Record<string, DayLog>
   appSettings: { firstDayOfWeek: number }
   onSaveGoals: (g: HabitsGoals) => void
-  onSaveLogs: (l: Record<string, DayLog>) => void
+  onSaveLogs: (update: (logs: Record<string, DayLog>) => Record<string, DayLog>) => void
   onSaveAppSettings: (s: { firstDayOfWeek: number }) => void
   view: 'tracker' | 'settings'
 }) {
@@ -75,20 +75,16 @@ export function HabitsScreen({
   )
 
   const handleCardTap = (key: keyof HabitsGoals) => {
-    const nextLogs = { ...logs }
-    const dayLog: DayLog = { ...(nextLogs[dateKey] || {}) }
-    if (key === 'water') {
-      const isCurrentlyDone = (dayLog.water || 0) >= goals.water.dailyTarget!
-      if (isCurrentlyDone) {
-        dayLog.water = 0
+    onSaveLogs((latest) => {
+      const dayLog: DayLog = { ...latest[dateKey] }
+      if (key === 'water') {
+        const isCurrentlyDone = (dayLog.water || 0) >= goals.water.dailyTarget!
+        dayLog.water = isCurrentlyDone ? 0 : (dayLog.water || 0) + 1
       } else {
-        dayLog.water = (dayLog.water || 0) + 1
+        dayLog[key] = !dayLog[key]
       }
-    } else {
-      dayLog[key] = !dayLog[key]
-    }
-    nextLogs[dateKey] = dayLog
-    onSaveLogs(nextLogs)
+      return { ...latest, [dateKey]: dayLog }
+    })
   }
 
   const patchGoal = (key: keyof HabitsGoals, patch: Partial<HabitsGoals[keyof HabitsGoals]>) => {
